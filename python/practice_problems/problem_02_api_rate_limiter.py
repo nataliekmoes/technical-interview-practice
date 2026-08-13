@@ -48,13 +48,14 @@ TrackerState:
 
 from typing import Optional
 
-
 DEFAULT_PLANS = {
-    "free":       {"rpm": 60,    "rpd": 1_000},
-    "starter":    {"rpm": 300,   "rpd": 25_000},
-    "pro":        {"rpm": 1_000, "rpd": 200_000},
-    "enterprise": {"rpm": None,  "rpd": None},
+    "free": {"rpm": 60, "rpd": 1_000},
+    "starter": {"rpm": 300, "rpd": 25_000},
+    "pro": {"rpm": 1_000, "rpd": 200_000},
+    "enterprise": {"rpm": None, "rpd": None},
 }
+SECONDS_PER_MINUTE = 60
+SECONDS_PER_DAY = 86400
 
 
 def make_gateway(plans: Optional[dict] = None) -> dict:
@@ -69,12 +70,29 @@ def make_gateway(plans: Optional[dict] = None) -> dict:
 # PART 1 — Key management  (~10 min)
 # ---------------------------------------------------------------------------
 
+
 def create_key(state: dict, key_id: str, owner: str, plan: str) -> dict:
     """
     Register a new API key. Return the key dict.
     Raise ValueError if key_id already exists or plan is not in state["plans"].
     """
-    raise NotImplementedError
+
+    if key_id in state.get("keys", {}):
+        raise ValueError(f"Key ID {key_id} already exists")
+
+    if plan not in state.get("plans"):
+        raise ValueError(f"Plan {plan} does not exist")
+
+    key: dict = {
+        "id": key_id,
+        "owner": owner,
+        "plan": plan,
+        "enabled": True,
+        "request_log": [],
+    }
+    state["keys"][key_id] = key
+
+    return key
 
 
 def revoke_key(state: dict, key_id: str) -> None:
@@ -82,7 +100,8 @@ def revoke_key(state: dict, key_id: str) -> None:
     Set key["enabled"] = False. Raise KeyError if key_id not found.
     (Keys are disabled rather than deleted so historical logs are preserved.)
     """
-    raise NotImplementedError
+
+    state.get("keys", {})[key_id]["enabled"] = False
 
 
 def update_plan(state: dict, key_id: str, new_plan: str) -> None:
@@ -91,12 +110,17 @@ def update_plan(state: dict, key_id: str, new_plan: str) -> None:
     Raise ValueError if new_plan is not in state["plans"].
     The request_log is preserved (no reset on plan change).
     """
-    raise NotImplementedError
+
+    if new_plan not in state.get("plans"):
+        raise ValueError(f"Plan {new_plan} does not exist")
+
+    state.get("keys", {})[key_id]["plan"] = new_plan
 
 
 # ---------------------------------------------------------------------------
 # PART 2 — Sliding-window rate check  (~15 min)
 # ---------------------------------------------------------------------------
+
 
 def _count_in_window(request_log: list, now: float, window_seconds: int) -> int:
     """
@@ -105,7 +129,15 @@ def _count_in_window(request_log: list, now: float, window_seconds: int) -> int:
 
     Helper — feel free to use this in Parts 2 and 3, or inline it.
     """
-    raise NotImplementedError
+
+    num_requests_in_window = 0
+    lower_bound_time = now - window_seconds
+
+    for request_time in request_log:
+        if lower_bound_time < request_time <= now:
+            num_requests_in_window += 1
+
+    return num_requests_in_window
 
 
 def is_allowed(state: dict, key_id: str, now: float) -> bool:
@@ -120,12 +152,71 @@ def is_allowed(state: dict, key_id: str, now: float) -> bool:
 
     A None limit means that dimension is unlimited.
     """
-    raise NotImplementedError
+
+    keys: dict = state.get("keys", {})
+    key: dict = keys.get(key_id, {})
+    plan: dict = state.get("plans", {}).get(key["plan"], {})
+    request_log: list[float] = key.get("request_log", [])
+    rpm_cap = plan["rpm"]
+    rpd_cap = plan["rpd"]
+
+    key_id_exists = key_id in keys
+    key_is_enabled = key.get("enabled", False)
+    rpm_cap_met = (
+        rpm_cap is not None
+        and _count_in_window(request_log, now, SECONDS_PER_MINUTE) >= rpm_cap
+    )
+    rpd_cap_met = (
+        rpd_cap is not None
+        and _count_in_window(request_log, now, SECONDS_PER_DAY) >= rpd_cap
+    )
+
+    return key_id_exists and key_is_enabled and not (rpm_cap_met or rpd_cap_met)
+
+
+def _is_allowed(state: dict, key_id: str, now: float) -> tuple[bool, str]:
+    """
+    Return True if the key is allowed to make a request at time `now`.
+
+    A request is NOT allowed if any of the following:
+      - key_id doesn't exist in state["keys"]
+      - key["enabled"] is False
+      - the per-minute sliding window is at or above the plan's rpm cap
+      - the per-day sliding window is at or above the plan's rpd cap
+
+    A None limit means that dimension is unlimited.
+    """
+
+    keys: dict = state.get("keys", {})
+    key: dict = keys.get(key_id, {})
+    plan: dict = state.get("plans", {}).get(key["plan"], {})
+    request_log: list[float] = key.get("request_log", [])
+    rpm_cap = plan["rpm"]
+    rpd_cap = plan["rpd"]
+
+    if key_id not in keys:
+        return False, "key_not_found"
+
+    if not key.get("enabled", False):
+        return False, "key_disabled"
+
+    if (
+        rpm_cap is not None
+        and _count_in_window(request_log, now, SECONDS_PER_MINUTE) >= rpm_cap
+    ):
+        return False, "rpm_exceeded"
+
+    if (
+        rpd_cap is not None
+        and _count_in_window(request_log, now, SECONDS_PER_DAY) >= rpd_cap
+    ):
+        return False, "rpd_exceeded"
 
 
 # ---------------------------------------------------------------------------
 # PART 3 — Recording requests + pruning  (~5 min)
 # ---------------------------------------------------------------------------
+
 
 def record_request(state: dict, key_id: str, now: float) -> None:
     """
@@ -135,12 +226,21 @@ def record_request(state: dict, key_id: str, now: float) -> None:
     Raise KeyError if key_id not found.
     Note: call this only AFTER confirming the request is allowed.
     """
-    raise NotImplementedError
+
+    key: dict = state.get("keys")[key_id]  # Causes KeyError to be raised
+    request_log: list[float] = key.get("request_log", [])
+    PRUNE_TIME = now - 90_000
+
+    while len(request_log) > 0 and request_log[0] < PRUNE_TIME:
+        request_log.pop(0)
+
+    request_log.append(now)
 
 
 # ---------------------------------------------------------------------------
 # PART 4 — Combined handler + usage stats  (~10 min)
 # ---------------------------------------------------------------------------
+
 
 def handle_request(state: dict, key_id: str, now: float) -> dict:
     """
@@ -160,7 +260,14 @@ def handle_request(state: dict, key_id: str, now: float) -> dict:
       "rpm_exceeded"    — per-minute cap hit
       "rpd_exceeded"    — per-day cap hit (only if rpm is OK)
     """
-    raise NotImplementedError
+
+    request_allowed, reason = _is_allowed(state, key_id, now)
+
+    if request_allowed:
+        record_request(state, key_id, now)
+        return {"allowed": True, "key_id": key_id}
+    else:
+        return {"allowed": False, "reason": reason}
 
 
 def get_usage(state: dict, key_id: str, now: float) -> dict:
@@ -176,4 +283,17 @@ def get_usage(state: dict, key_id: str, now: float) -> dict:
     }
     Raise KeyError if key_id not found.
     """
-    raise NotImplementedError
+
+    key: dict = state.get("keys", {})[key_id]  # Causes KeyError to be raised
+    plan_name: str = key.get("plan")
+    request_log: list[float] = key.get("request_log", [])
+    plan: dict = state.get("plans").get(plan_name)
+
+    return {
+        "key_id": key_id,
+        "plan": plan_name,
+        "rpm_used": _count_in_window(request_log, now, SECONDS_PER_MINUTE),
+        "rpm_limit": plan.get("rpm"),
+        "rpd_used": _count_in_window(request_log, now, SECONDS_PER_DAY),
+        "rpd_limit": plan.get("rpd"),
+    }
