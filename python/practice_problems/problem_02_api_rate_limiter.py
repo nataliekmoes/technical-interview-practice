@@ -48,6 +48,9 @@ TrackerState:
 
 from typing import Optional
 
+# RUN TESTS:
+#  pytest python/tests/test_problem_02_api_rate_limiter.py
+
 DEFAULT_PLANS = {
     "free": {"rpm": 60, "rpd": 1_000},
     "starter": {"rpm": 300, "rpd": 25_000},
@@ -153,12 +156,13 @@ def is_allowed(state: dict, key_id: str, now: float) -> bool:
     A None limit means that dimension is unlimited.
     """
 
-    keys: dict = state.get("keys", {})
-    key: dict = keys.get(key_id, {})
-    plan: dict = state.get("plans", {}).get(key["plan"], {})
+    keys: dict[str, dict] = state.get("keys", {})
+    plans: dict[str, dict] = state.get("plans", {})
+    key = keys.get(key_id, {})
+    plan = plans.get(key.get("plan", ""), {})
     request_log: list[float] = key.get("request_log", [])
-    rpm_cap = plan["rpm"]
-    rpd_cap = plan["rpd"]
+    rpm_cap = plan.get("rpm")
+    rpd_cap = plan.get("rpd")
 
     key_id_exists = key_id in keys
     key_is_enabled = key.get("enabled", False)
@@ -187,15 +191,20 @@ def _is_allowed(state: dict, key_id: str, now: float) -> tuple[bool, str]:
     A None limit means that dimension is unlimited.
     """
 
-    keys: dict = state.get("keys", {})
-    key: dict = keys.get(key_id, {})
-    plan: dict = state.get("plans", {}).get(key["plan"], {})
-    request_log: list[float] = key.get("request_log", [])
-    rpm_cap = plan["rpm"]
-    rpd_cap = plan["rpd"]
+    keys: dict[str, dict] = state.get("keys", {})
+    plans: dict[str, dict] = state.get("plans", {})
 
+    # Did not handle case where key_id not in keys correctly.
+    # Had the check but executed rest of logic regardless of whether
+    # the key existed, so it failed because the remaining logic depends on the key
     if key_id not in keys:
         return False, "key_not_found"
+
+    key = keys.get(key_id, {})
+    plan = plans.get(key.get("plan", ""), {})
+    request_log: list[float] = key.get("request_log", [])
+    rpm_cap = plan.get("rpm")
+    rpd_cap = plan.get("rpd")
 
     if not key.get("enabled", False):
         return False, "key_disabled"
@@ -211,6 +220,9 @@ def _is_allowed(state: dict, key_id: str, now: float) -> tuple[bool, str]:
         and _count_in_window(request_log, now, SECONDS_PER_DAY) >= rpd_cap
     ):
         return False, "rpd_exceeded"
+
+    # Forgot to handle success path, so the caller attempted to unpack None
+    return True, ""
 
 
 # ---------------------------------------------------------------------------
