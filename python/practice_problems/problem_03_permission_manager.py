@@ -21,6 +21,12 @@ HOW IT WORKS
   - In Part 2, roles can inherit from a parent role (permissions flow downward).
   - In Part 3, permission strings use "resource:action" format with wildcards.
 
+  My Notes:
+    Role -> Permission(s)
+    User -> Role(s)
+    Child Role Perms = { Parent Role Perms + Child Role Perms }
+    Perms can be *:action or action:*
+
 NOTES
 -----
   - Users do not need to be pre-registered. Assigning a role to a user_id
@@ -51,14 +57,91 @@ EXAMPLE
 # RUN TESTS:
 #  pytest python/tests/test_problem_03_permission_manager.py
 
+from typing import Iterable, Optional
+
+
+class Role:
+    _role_id: str
+    _scoped_permissions: set[str]
+    _parent: Role
+
+    def __init__(self, role_id: str, permissions: Iterable[str] = None):
+        self._role_id = role_id
+        self._scoped_permissions = set(permissions or [])
+        self._parent = None
+
+    def add_permission(self, permission_str: str) -> None:
+        if not self.has_permission(permission_str):
+            self._scoped_permissions.add(permission_str)
+
+    def revoke_permission(self, permission_str: str) -> None:
+        self._scoped_permissions.discard(permission_str)
+
+    def set_parent(self, parent: Role) -> None:
+        if parent == self:
+            raise ValueError(
+                f"Parent role {parent.parent_id} may not be the same as child role {self.parent_id}"
+            )
+
+        self._parent = parent
+
+    def has_permission(self, permission: str) -> bool:
+        if permission in self.permissions:
+            return True
+
+    def __eq__(self, value: Role) -> bool:
+        return value.parent_id == self.parent_id and value.role_id == self.role_id
+
+    @property
+    def role_id(self) -> str:
+        return self._role_id
+
+    @property
+    def permissions(self) -> set[str]:
+        return self._scoped_permissions.union(
+            self._parent.permissions if self._parent else []
+        )
+
+    @property
+    def scoped_permissions(self) -> set[str]:
+        return {*self._scoped_permissions}
+
+    @property
+    def parent_id(self) -> str:
+        return self._parent.role_id if self._parent else None
+
+
+class User:
+    _user_id: str
+    _roles: dict[str, Role]
+
+    def __init__(self, user_id: str):
+        self._user_id = user_id
+        self._roles = {}
+
+    def assign_role(self, role: Role) -> None:
+        if role:
+            self._roles[role.role_id] = role
+
+    def revoke_role(self, role: Role) -> None:
+        if role:
+            self._roles.pop(role.role_id)
+
+    @property
+    def roles(self) -> dict[str, Role]:
+        return {**self._roles}
+
 
 class PermissionManager:
     """In-memory Role-Based Access Control (RBAC) engine."""
 
+    _roles: dict[str, Role]
+    _users: dict[str, User]
+
     def __init__(self):
-        # TODO: initialize your internal state here.
         # All state must be instance variables (not class variables).
-        raise NotImplementedError
+        self._roles = {}
+        self._users = {}
 
     # -------------------------------------------------------------------------
     # PART 1 — Flat role/permission model  (~15 min)
@@ -70,7 +153,11 @@ class PermissionManager:
         Raise ValueError if role_id already exists.
         Permissions default to an empty set if not provided.
         """
-        raise NotImplementedError
+
+        if role_id in self._roles:
+            raise ValueError(f"Role ID {role_id} already exists")
+
+        self._roles[role_id] = Role(role_id, permissions)
 
     def grant_permission(self, role_id: str, permission: str) -> None:
         """
@@ -78,7 +165,9 @@ class PermissionManager:
         Raise KeyError if role_id doesn't exist.
         No-op if the role already has that permission.
         """
-        raise NotImplementedError
+
+        role = self._roles[role_id]  # Raises KeyError
+        role.add_permission(permission)
 
     def revoke_permission(self, role_id: str, permission: str) -> None:
         """
@@ -86,7 +175,9 @@ class PermissionManager:
         Raise KeyError if role_id doesn't exist.
         No-op if the permission wasn't on the role.
         """
-        raise NotImplementedError
+
+        role = self._roles[role_id]  # Raises KeyError
+        role.revoke_permission(permission)
 
     def assign_role(self, user_id: str, role_id: str) -> None:
         """
@@ -94,7 +185,10 @@ class PermissionManager:
         Raise KeyError if role_id doesn't exist.
         No-op if the user already has that role.
         """
-        raise NotImplementedError
+
+        role = self._roles[role_id]  # Raises KeyError
+        self._users.setdefault(user_id, User(user_id))
+        self._users[user_id].assign_role(role)
 
     def unassign_role(self, user_id: str, role_id: str) -> None:
         """
@@ -102,7 +196,10 @@ class PermissionManager:
         Raise KeyError if role_id doesn't exist.
         Raise KeyError if the user doesn't have that role.
         """
-        raise NotImplementedError
+
+        role = self._roles[role_id]  # Raises KeyError
+        self._users.setdefault(user_id, User(user_id))
+        self._users[user_id].revoke_role(role)
 
     def has_permission(self, user_id: str, permission: str) -> bool:
         """
@@ -114,15 +211,25 @@ class PermissionManager:
         set_parent_role is implemented).
         Part 3 scoped wildcards are NOT applied here — only exact string match.
         """
-        raise NotImplementedError
 
-    def get_all_permissions(self, user_id: str) -> set:
+        return (
+            permission in self.get_all_permissions(self._users[user_id])
+            if user_id in self._users
+            else False
+        )
+
+    def get_all_permissions(self, user_id: str) -> set[str]:
         """
         Return the complete set of permission strings available to user_id,
         across all their roles (and, after Part 2, all ancestor roles).
         Return an empty set if the user doesn't exist.
         """
-        raise NotImplementedError
+
+        if user_id not in self._users:
+            return set()
+
+        user = self._users[user_id]
+        return set().union(role.permissions for role in user.roles.values())
 
     def get_role_permissions(self, role_id: str) -> set:
         """
@@ -133,7 +240,9 @@ class PermissionManager:
         After implementing Part 2 (set_parent_role), update this to also
         include permissions inherited from ancestor roles.
         """
-        raise NotImplementedError
+
+        role = self._roles[role_id]  # Raises KeyError
+        return role.permissions
 
     # -------------------------------------------------------------------------
     # PART 2 — Role inheritance  (~15 min)
@@ -151,7 +260,11 @@ class PermissionManager:
         After implementing this, update has_permission, get_all_permissions,
         and get_role_permissions to include inherited permissions.
         """
-        raise NotImplementedError
+
+        child_role = self._roles[role_id]  # Raises KeyError
+        parent_role = self._roles[parent_role_id]  # Raises KeyError
+
+        child_role.set_parent(parent_role)
 
     # -------------------------------------------------------------------------
     # PART 3 — Scoped permissions with wildcards  (~15 min)
@@ -174,4 +287,20 @@ class PermissionManager:
         Inherited permissions (from Part 2) are included in the check.
         Return False if no matching permission is found or user doesn't exist.
         """
-        raise NotImplementedError
+
+        WILDCARD = "*"
+
+        # Method to get permissions returns empty set if user missing
+        for permission in self.get_all_permissions(user_id):
+            # Could add things to make it safer, but skipping to keep it simple
+            permission_parts = permission.split(":", 1)
+
+            if len(permission_parts) < 2:
+                continue
+
+            res, act = permission_parts
+
+            if res in (resource, WILDCARD) and act in (action, WILDCARD):
+                return True
+
+        return False  # Almost forgot handling this case again
