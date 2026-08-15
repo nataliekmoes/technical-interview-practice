@@ -48,6 +48,9 @@ EXAMPLE
 =============================================================================
 """
 
+# RUN TESTS:
+#  pytest python/tests/test_problem_03_permission_manager.py
+
 
 class PermissionManager:
     """In-memory Role-Based Access Control (RBAC) engine."""
