@@ -50,6 +50,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Optional
 
+# RUN TESTS:
+#  pytest python/tests/test_problem_04_biomarker_alert.py
+
 # ---------------------------------------------------------------------------
 # PRE-GIVEN — do not modify
 # ---------------------------------------------------------------------------
