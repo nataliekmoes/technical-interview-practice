@@ -213,7 +213,9 @@ class PermissionManager:
         """
 
         return (
-            permission in self.get_all_permissions(self._users[user_id])
+            # Passed user object instead of ID,
+            # likely due to forgetting to update after changes in design
+            permission in self.get_all_permissions(user_id)
             if user_id in self._users
             else False
         )
@@ -229,7 +231,13 @@ class PermissionManager:
             return set()
 
         user = self._users[user_id]
-        return set().union(role.permissions for role in user.roles.values())
+        # Did something I wasn't sure would work and it didn't
+        all_permissions = set()
+
+        for role in user.roles.values():
+            all_permissions = all_permissions.union(role.permissions)
+
+        return all_permissions
 
     def get_role_permissions(self, role_id: str) -> set:
         """
